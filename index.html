@@ -493,13 +493,13 @@ const FLEX_STRENGTH={
       [{name:"Reverse Lunge",alts:["bw","db","kb"],sets:2,reps:"10",side:true,opt:true}],
       [{name:"Plank",alts:["bw"],sets:2,reps:"30–45s",opt:true,hold:true}],
     ]},
-  micro:{name:"Micro Workout", mins:10, minsLabel:"8–10 min", icon:"⏱️", micro:true, rounds:3,
-    blurb:"One quick round of the essentials. Repeat up to 3× through the day whenever you get a window.",
-    groups:[
-      [{name:"Squat",alts:["bw","kb","db","barbell"],sets:1,reps:"12–15"}],
-      [{name:"Push-up",alts:["bw"],sets:1,reps:"8–15"}],
-      [{name:"Row",alts:["bw","db","kb"],sets:1,reps:"8–12"}],
-      [{name:"KB Swing",alts:["kb","db"],sets:1,reps:"15",opt:true}],
+  micro:{name:"Micro Workout", mins:10, minsLabel:"~10 min", icon:"⏱️", micro:true,
+    blurb:"One exercise, 3 sets, about 10 minutes. Tick them off through the day — e.g. squats in the morning, presses midday, rows after work, swings in the evening.",
+    exercises:[
+      {name:"Squat",alts:["barbell","db","kb","bw"],sets:3,reps:"8–12",slot:"Morning"},
+      {name:"Overhead Press",alts:["barbell","db","kb"],sets:3,reps:"8–12",slot:"Midday"},
+      {name:"Row",alts:["barbell","db","kb","bw"],sets:3,reps:"8–12",slot:"After work"},
+      {name:"KB Swing",alts:["kb","db"],sets:3,reps:"15",slot:"Evening"},
     ]},
 };
 /* Cardio styles. Walk/Run/Intervals are coached countdown sessions; Other is a free count-up timer. */
@@ -816,11 +816,12 @@ function renderToday(){
       <div class="hx">${(didW||didC)?'<span class="pill ok">Done</span>':'<span class="pill">Choose</span>'}<span class="chev">›</span></div>`;
     b.onclick=()=>{ chooseType = sched==="cardio"?"cardio":"strength"; go("choose"); };
     c.appendChild(b); wrap.appendChild(c);
-    if(micro && (micro.rounds||0)>0){
-      const g=micro.goal||3, r=micro.rounds, mc=el("div","card"); mc.style.marginTop="12px"; const mb=el("button","hubcard");
-      mb.innerHTML=`<div class="hi">⏱️</div><div class="hb"><b>Micro workout · ${r} of ${g} rounds</b><span>${r>=g?'Goal met 🎯 — add a bonus round anytime':'Tap to knock out another round'}</span></div>
-        <div class="hx"><span class="pill${r>=g?' ok':''}">${r>=g?'Done':'+ Round'}</span><span class="chev">›</span></div>`;
-      mb.onclick=()=>{ flexStyle="micro"; go("workout"); }; mc.appendChild(mb); wrap.appendChild(mc);
+    if(micro){ const dN=microCompleted(micro).length, tot=FLEX_STRENGTH.micro.exercises.length;
+      if(dN>0){ const mc=el("div","card"); mc.style.marginTop="12px"; const mb=el("button","hubcard");
+        mb.innerHTML=`<div class="hi">⏱️</div><div class="hb"><b>Micro workout · ${dN} of ${tot} done</b><span>${dN>=tot?'Full-body day complete 🎯':'Tap for the checklist — knock out the next one'}</span></div>
+          <div class="hx"><span class="pill${dN>=tot?' ok':''}">${dN>=tot?'Done':'Continue'}</span><span class="chev">›</span></div>`;
+        mb.onclick=()=>{ flexStyle="micro"; microEx=null; go("workout"); }; mc.appendChild(mb); wrap.appendChild(mc);
+      }
     }
   } else if(sched==="cardio"){
     const weekC=S.cardio.filter(c=>thisWeek(c.date)), ct=cardioToday(), ctMin=ct.reduce((a,c)=>a+c.minutes,0);
@@ -1169,7 +1170,7 @@ function commitManual(dayK){
 }
 
 /* ================= FLEXIBLE MODE: chooser + strength engine ================= */
-let flexStyle="express", chooseType="strength", chooseFilter=0, cardioStyle="intervals", cardioDur=0;
+let flexStyle="express", chooseType="strength", chooseFilter=0, cardioStyle="intervals", cardioDur=0, microEx=null;
 let freeIv=null, freeSec=0, freeRunning=false;
 function clearFreeTimer(){ if(freeIv){clearInterval(freeIv);freeIv=null;} freeRunning=false; }
 function availImpl(a){ return a==="bw" ? true : !!S.equip[a]; }
@@ -1177,19 +1178,40 @@ function exImplOf(ex){ const o=S.exImpl[ex.name]; if(o&&ex.alts.includes(o)&&ava
 const wkey=(name,impl)=>name+"@"+impl;
 function flexWeight(ex){ const impl=exImplOf(ex); if(impl==="bw")return 0; return +S.exWeights[wkey(ex.name,impl)]||0; }
 function setFlexWeight(ex,v){ const impl=exImplOf(ex); if(impl==="bw")return; S.exWeights[wkey(ex.name,impl)]=Math.max(0,Math.round(v*100)/100); save(); }
-function buildFlexSets(style){ const out=[];
-  style.groups.forEach((group,gi)=>{ const maxSets=Math.max.apply(null,group.map(e=>e.sets));
+/* warm-up ramp: a set or two before the working sets, derived from the working weight */
+function warmWeights(impl,work){
+  if(impl==="bw") return [{reps:"easy reps"}];
+  if(!work||work<=0) return [{weight:0,light:true,reps:"5"}];
+  if(impl==="barbell"){ const bar=S.bar,out=[];
+    [0.5,0.75].forEach(r=>{const wt=roundToStep(work*r); if(wt>bar+1e-9&&wt<work-1e-9&&!out.some(o=>o.weight===wt)) out.push({weight:wt,reps:"5"});});
+    if(!out.length) out.push({weight:bar,reps:"5"});
+    return out; }
+  const wt=Math.max(0,Math.round(work*0.6/5)*5); return [{weight:wt||0,light:!wt,reps:"5"}];
+}
+function warmSetsFor(ex,gi,xi){ const impl=exImplOf(ex), ws=warmWeights(impl,flexWeight(ex));
+  return ws.map((x,i)=>({gi,xi,ex,name:ex.name,warm:true,impl,reps:x.reps,weight:x.weight,light:x.light,setNo:i+1,warmTotal:ws.length,rid:`g${gi}_${xi}_w${i}`})); }
+function buildGroupSets(groups,superset){ const out=[];
+  groups.forEach((group,gi)=>{
+    group.forEach((ex,xi)=>warmSetsFor(ex,gi,xi).forEach(s=>out.push(s)));
+    const maxSets=Math.max.apply(null,group.map(e=>e.sets));
     for(let r=0;r<maxSets;r++) group.forEach((ex,xi)=>{ if(r<ex.sets)
-      out.push({gi,xi,ex,name:ex.name,reps:ex.reps,side:ex.side,opt:ex.opt,hold:ex.hold,setNo:r+1,setsTotal:ex.sets,rid:`g${gi}_${xi}_${r}`}); }); });
+      out.push({gi,xi,ex,name:ex.name,reps:ex.reps,side:ex.side,opt:ex.opt,hold:ex.hold,setNo:r+1,setsTotal:ex.sets,rid:`g${gi}_${xi}_${r}`}); });
+  });
   return out; }
-function equipLabel(s){ const set=new Set(); s.groups.forEach(g=>g.forEach(ex=>ex.alts.forEach(a=>set.add(a))));
+function buildFlexSets(style){ return buildGroupSets(style.groups,!!style.superset); }
+function buildMicroSets(ex){ return buildGroupSets([[ex]],false); }
+function microExObj(){ const list=FLEX_STRENGTH.micro.exercises; return list.find(e=>e.name===microEx)||list[0]; }
+function microCompleted(rec){ const c=(rec&&rec.completed)||{}; return Object.keys(c).filter(k=>c[k]); }
+function equipLabel(s){ const set=new Set(); const gs=s.groups||(s.exercises?[s.exercises]:[]);
+  gs.forEach(g=>g.forEach(ex=>ex.alts.forEach(a=>set.add(a))));
   if(set.size===1&&set.has("bw"))return "No equipment"; const names=["barbell","db","kb"].filter(a=>set.has(a)).map(a=>IMPL[a]);
   return (set.has("bw")?"Bodyweight or ":"")+names.join(" / "); }
 function flexTodayRec(style){ return S.history.find(r=>sameDay(r.date,Date.now())&&r.program==="flex"&&r.style===style); }
 function loadFlexEdit(){ const style=FLEX_STRENGTH[flexStyle]; done={}; setReps={};
   if(!style||style.micro){workoutEdit=null;return;} const r=flexTodayRec(flexStyle); if(r){workoutEdit=r;loadFlexEditState(r);} else workoutEdit=null; }
-function loadFlexEditState(rec){ done={}; const style=FLEX_STRENGTH[rec.style]; if(!style)return; const sets=buildFlexSets(style);
-  (rec.lifts||[]).forEach(l=>{ const n=l.setsDone||0; sets.filter(s=>s.gi===l.gi&&s.xi===l.xi).slice(0,n).forEach(s=>done[s.rid]=true); }); }
+function loadFlexEditState(rec){ done={}; const style=FLEX_STRENGTH[rec.style]; if(!style||style.micro)return; const sets=buildFlexSets(style);
+  sets.filter(s=>s.warm).forEach(s=>done[s.rid]=true);
+  (rec.lifts||[]).forEach(l=>{ const n=l.setsDone||0; sets.filter(s=>!s.warm&&s.gi===l.gi&&s.xi===l.xi).slice(0,n).forEach(s=>done[s.rid]=true); }); }
 
 function renderChoose(){
   const wrap=$("#s-choose"); wrap.innerHTML="";
@@ -1212,7 +1234,7 @@ function renderChoose(){
     if(!shown.length) wrap.insertAdjacentHTML("beforeend",`<p class="note">Nothing that short — try a longer window, or the Micro workout.</p>`);
     shown.forEach(r=>{ const b=el("button","phase-opt"); b.style.marginBottom="9px";
       b.innerHTML=`<b>${r.icon} ${r.name} <span style="margin-left:auto;font-size:12px;color:var(--muted);font-weight:600">${r.minsLabel}</span></b><span>${r.blurb}</span><span style="display:block;color:var(--faint);font-size:11px;margin-top:5px;text-transform:uppercase;letter-spacing:.6px;font-weight:600">${r.equip}</span>`;
-      b.onclick=()=>{ flexStyle=r.key; go("workout"); }; wrap.appendChild(b); });
+      b.onclick=()=>{ flexStyle=r.key; microEx=null; go("workout"); }; wrap.appendChild(b); });
   } else {
     Object.keys(CARDIO_STYLES).forEach(k=>{const s=CARDIO_STYLES[k]; const b=el("button","phase-opt"); b.style.marginBottom="9px";
       b.innerHTML=`<b>${s.icon} ${s.name}</b><span>${s.blurb}</span>`;
@@ -1220,34 +1242,59 @@ function renderChoose(){
   }
 }
 
+function renderMicroChecklist(style){
+  const wrap=$("#s-workout"); wrap.innerHTML="";
+  wrap.appendChild(backBar());
+  const rec=flexTodayRec("micro"), comp=(rec&&rec.completed)||{}, total=style.exercises.length;
+  const doneN=microCompleted(rec).length;
+  wrap.insertAdjacentHTML("beforeend",`<div class="h-top"><div><div class="eyebrow">Flexible · micro · ${doneN} of ${total}</div><h1>Micro Workout</h1></div></div>`);
+  wrap.insertAdjacentHTML("beforeend",`<p class="note" style="padding:0 2px 8px">Three sets of one exercise, about 10 minutes. Tap one to do it now and tick it off — spread them across the day.</p>`);
+  const card=el("div","card");
+  style.exercises.forEach(ex=>{ const isDone=!!comp[ex.name];
+    const b=el("button","hubcard");
+    b.innerHTML=`<div class="hi">${isDone?'✅':ex.name==="KB Swing"?'🟠':'⏱️'}</div><div class="hb"><b>${ex.name}</b><span>${ex.slot} · ${ex.sets}×${ex.reps}</span></div>
+      <div class="hx">${isDone?'<span class="pill ok">Done</span>':'<span class="pill">Start</span>'}<span class="chev">›</span></div>`;
+    b.onclick=()=>{ microEx=ex.name; done={}; renderFlexWorkout(); };
+    card.appendChild(b); });
+  wrap.appendChild(card);
+  if(doneN>=total) wrap.insertAdjacentHTML("beforeend",`<div class="card" style="margin-top:12px"><div class="hubcard" style="cursor:default"><div class="hi">🎯</div><div class="hb"><b>All four done</b><span>Full-body day, done in pieces. Extra reps anytime are a bonus.</span></div></div></div>`);
+}
 function renderFlexWorkout(){
   const style=FLEX_STRENGTH[flexStyle]||FLEX_STRENGTH.express;
-  const wrap=$("#s-workout"); wrap.innerHTML=""; const editing=!!workoutEdit && !style.micro;
-  wrap.appendChild(backBar());
-  const micRec=style.micro?flexTodayRec("micro"):null, roundsDone=micRec?(micRec.rounds||0):0;
-  const eyebrow=style.micro?`Flexible · ${style.minsLabel}`:`Flexible · ${style.minsLabel}`;
-  wrap.insertAdjacentHTML("beforeend",`<div class="h-top"><div><div class="eyebrow">${eyebrow}</div><h1>${style.name}</h1></div></div>`);
+  if(style.micro && !microEx) return renderMicroChecklist(style);
+  const micro=!!style.micro, microExO=micro?microExObj():null;
+  const wrap=$("#s-workout"); wrap.innerHTML=""; const editing=!!workoutEdit && !micro;
+  if(micro){ const bl=el("button","backlink","‹ Micro list"); bl.onclick=()=>{microEx=null;clearTimer();renderFlexWorkout();}; wrap.appendChild(bl); }
+  else wrap.appendChild(backBar());
+  const h1=micro?microExO.name:style.name;
+  const eyebrow=micro?`Micro · ${microExO.slot} · 3 sets`:`Flexible · ${style.minsLabel}`;
+  wrap.insertAdjacentHTML("beforeend",`<div class="h-top"><div><div class="eyebrow">${eyebrow}</div><h1>${h1}</h1></div></div>`);
   if(editing) wrap.insertAdjacentHTML("beforeend",`<div class="lightbanner"><b>Editing today's ${style.name}</b> — adjust and tap Update.</div>`);
-  if(style.micro) wrap.insertAdjacentHTML("beforeend",`<div class="lightbanner"><b>Round ${roundsDone+1}${roundsDone>=style.rounds?' · bonus':' of '+style.rounds}.</b> ${roundsDone>=style.rounds?'Goal already met today 🎯 — this one is extra credit.':(roundsDone>0?roundsDone+' done so far — keep it rolling.':'One quick pass through the essentials.')}</div>`);
 
-  const sets=buildFlexSets(style);
+  const groups=micro?[[microExO]]:style.groups;
+  const sets=micro?buildMicroSets(microExO):buildFlexSets(style);
   const active=sets.find(s=>!done[s.rid]);
   const hub=el("div","card hub");
   if(active){
     const ex=active.ex, impl=exImplOf(ex), w=flexWeight(ex), color=DAYCOLORS[active.gi%DAYCOLORS.length];
-    const superLabel=style.superset&&style.groups[active.gi].length>1?' · superset':'';
+    const activeW=active.warm?(active.weight||0):w;
+    const superLabel=style.superset&&groups[active.gi].length>1?' · superset':'';
+    const sub=active.warm
+      ? `Warm-up ${active.setNo} of ${active.warmTotal} · ${active.reps}${impl!=="bw"&&activeW?` · ${fmt(activeW)} ${U()}`:''}`
+      : `Set ${active.setNo} of ${active.setsTotal} · ${ex.reps}${ex.side?' / side':''}`;
     const alts=ex.alts.length>1?`<div style="padding:2px 15px 10px"><div class="segsm" id="implSeg" style="display:flex">${ex.alts.map(a=>`<button data-impl="${a}" aria-pressed="${a===impl}" ${availImpl(a)?'':'disabled style="opacity:.4"'} style="flex:1">${IMPL[a]}</button>`).join("")}</div></div>`:"";
+    const warmNote=active.warm&&impl!=="bw"?`<div class="note" style="padding:2px 15px 0">Warm-up${activeW?' at '+fmt(activeW)+' '+U():' — light'}. Set your working weight below.</div>`:"";
     const wrow=impl==="bw"
-      ? `<div style="padding:4px 15px 12px"><div class="note" style="padding:0">Bodyweight${ex.hold?' hold':''} — aim for <b>${ex.reps}${ex.side?' / side':''}</b>. Tap Complete when the set's done.</div></div>`
-      : `<div class="wtset"><button class="wbtn" id="wMinus" aria-label="Less weight">−</button>
+      ? `<div style="padding:4px 15px 12px"><div class="note" style="padding:0">${active.warm?'Warm-up — a few easy reps to prime the movement.':`Bodyweight${ex.hold?' hold':''} — aim for <b>${ex.reps}${ex.side?' / side':''}</b>.`} Tap Complete when done.</div></div>`
+      : `${warmNote}<div class="wtset"><button class="wbtn" id="wMinus" aria-label="Less weight">−</button>
           <div class="wval"><input id="wInput" class="num" type="number" inputmode="decimal" value="${w||''}" placeholder="0"><span>${U()}</span></div>
           <button class="wbtn" id="wPlus" aria-label="More weight">＋</button></div>`;
     hub.innerHTML=`<div class="hub-top"><span class="dot" style="background:${color}"></span>
-        <div class="hub-id"><div class="eyebrow">Now${ex.opt?' · optional':''}${superLabel}</div><h2>${ex.name}</h2>
-          <div class="hub-sub">Set ${active.setNo} of ${active.setsTotal} · ${ex.reps}${ex.side?' / side':''}</div></div></div>
+        <div class="hub-id"><div class="eyebrow">${active.warm?'Warm-up':'Now'}${ex.opt?' · optional':''}${superLabel}</div><h2>${ex.name}</h2>
+          <div class="hub-sub">${sub}</div></div></div>
       ${alts}${wrow}
-      ${impl==="barbell"?plateStripHTML(w):""}
-      <div class="hub-act"><button class="btn hub-done" id="hubDone">Complete set</button></div>
+      ${impl==="barbell"?plateStripHTML(activeW):""}
+      <div class="hub-act"><button class="btn hub-done" id="hubDone">${active.warm?'Complete warm-up':'Complete set'}</button></div>
       <div class="hub-rest" id="restHub"></div>`;
     wrap.appendChild(hub);
     if(ex.alts.length>1) wrap.querySelectorAll("#implSeg button").forEach(b=>b.onclick=()=>{ if(b.disabled)return; S.exImpl[ex.name]=b.dataset.impl; save(); renderFlexWorkout(); });
@@ -1255,32 +1302,33 @@ function renderFlexWorkout(){
       $("#wMinus").onclick=()=>setW(flexWeight(ex)-5); $("#wPlus").onclick=()=>setW(flexWeight(ex)+5);
       $("#wInput").onchange=e=>{const v=parseFloat(e.target.value);setFlexWeight(ex,isNaN(v)?0:v);}; }
     $("#hubDone").onclick=()=>{ done[active.rid]=true;
-      const remaining=buildFlexSets(style).filter(s=>!done[s.rid]); renderFlexWorkout();
-      if(remaining.length && !style.micro){ const nx=remaining[0];
-        const partner = nx.gi===active.gi && nx.setNo===active.setNo;
+      const sets2=micro?buildMicroSets(microExO):buildFlexSets(style);
+      const remaining=sets2.filter(s=>!done[s.rid]); renderFlexWorkout();
+      if(remaining.length && !active.warm){ const nx=remaining[0];
+        const partner = !nx.warm && nx.gi===active.gi && nx.setNo===active.setNo;
         if(!partner) startRest(restFor({})); } };
     renderRestHub();
   } else {
     clearTimer();
-    hub.innerHTML=`<div class="hub-complete"><div class="eyebrow">${style.micro?'Round complete':'All sets logged'}</div><h2>${style.micro?'Round done 💪':'Workout complete 🎯'}</h2>
-      <div class="hub-sub">Review below, then ${style.micro?'log the round':(editing?'update':'finish')}.</div></div>`;
+    hub.innerHTML=`<div class="hub-complete"><div class="eyebrow">All sets logged</div><h2>${micro?'Exercise done 💪':'Workout complete 🎯'}</h2>
+      <div class="hub-sub">Review below, then ${micro?'log it':(editing?'update':'finish')}.</div></div>`;
     wrap.appendChild(hub);
   }
 
   const barEl=el("div","sum-bar");
-  barEl.innerHTML=`<span class="sum-h">Session</span>${style.micro?'':`<button class="editbtn${editMode?' on':''}" id="editToggle">${editMode?'Done editing':'Edit'}</button>`}`;
+  barEl.innerHTML=`<span class="sum-h">Session</span>${micro?'':`<button class="editbtn${editMode?' on':''}" id="editToggle">${editMode?'Done editing':'Edit'}</button>`}`;
   wrap.appendChild(barEl);
-  if(!style.micro){const et=$("#editToggle"); if(et)et.onclick=()=>{editMode=!editMode;renderFlexWorkout();};}
+  if(!micro){const et=$("#editToggle"); if(et)et.onclick=()=>{editMode=!editMode;renderFlexWorkout();};}
 
-  style.groups.forEach((group,gi)=>group.forEach((ex,xi)=>{
+  groups.forEach((group,gi)=>group.forEach((ex,xi)=>{
     const impl=exImplOf(ex), w=flexWeight(ex), card=el("div","card");
     card.innerHTML=`<div class="ex-head"><div class="n"><span class="dot" style="background:${DAYCOLORS[gi%DAYCOLORS.length]}"></span><h2>${ex.name}</h2></div>
       <div class="scheme">${ex.sets}×${ex.reps}${ex.side?' /side':''}</div></div>`;
     if(ex.opt) card.querySelector(".n").insertAdjacentHTML("beforeend",'<span class="optbadge">Optional</span>');
     const list=el("div","setlist");
     list.insertAdjacentHTML("beforeend",`<div class="sumrow"><span class="si" style="background:transparent;color:var(--muted)">${impl==="bw"?'🤸':'⚖︎'}</span><span class="sl">${impl==="bw"?'Bodyweight':IMPL[impl]+(w?'':' — set in hub')}</span><span class="sv num">${impl==="bw"?'':(w?fmt(w)+' '+U():'—')}</span></div>`);
-    sets.filter(s=>s.gi===gi&&s.xi===xi).forEach(s=>{ const isDone=!!done[s.rid];
-      if(editMode&&!style.micro){ const r=el("div","row"+(isDone?" done":"")); r.dataset.rid=s.rid;
+    sets.filter(s=>s.gi===gi&&s.xi===xi&&!s.warm).forEach(s=>{ const isDone=!!done[s.rid];
+      if(editMode&&!micro){ const r=el("div","row"+(isDone?" done":"")); r.dataset.rid=s.rid;
         r.innerHTML=`<button class="chk" aria-label="toggle">✓</button><div class="lbl"><span class="set">Set ${s.setNo}</span><span class="reps">${s.reps}${s.side?' /side':''}</span></div>`;
         list.appendChild(r); r.querySelector(".chk").onclick=()=>{done[s.rid]=!done[s.rid];renderFlexWorkout();};
       } else {
@@ -1289,28 +1337,31 @@ function renderFlexWorkout(){
     card.appendChild(list); wrap.appendChild(card); }));
 
   wrap.appendChild(el("div","spacer"));
-  const anyDone=sets.some(s=>done[s.rid]);
-  const fin=el("button","btn"+(style.micro&&active&&!anyDone?" ghost":""));
-  fin.textContent=style.micro?(active?'Finish round early':'Log round'):(editing?"Update workout":"Finish workout");
-  fin.onclick=()=>commitFlex(); wrap.appendChild(fin);
+  const anyWork=sets.some(s=>!s.warm&&done[s.rid]);
+  const fin=el("button","btn"+(!anyWork?" ghost":""));
+  fin.textContent=micro?(anyWork?'Log exercise':'Finish early'):(editing?"Update workout":"Finish workout");
+  fin.onclick=()=>micro?commitMicro():commitFlex(); wrap.appendChild(fin);
+}
+function commitMicro(){
+  const style=FLEX_STRENGTH.micro, ex=microExObj(), sets=buildMicroSets(ex);
+  if(sets.some(s=>!s.warm&&done[s.rid])){
+    let rec=flexTodayRec("micro");
+    if(!rec){rec={date:Date.now(),program:"flex",style:"micro",styleName:style.name,units:S.units,completed:{},lifts:[]};S.history.push(rec);}
+    rec.completed=rec.completed||{}; rec.completed[ex.name]=true; rec.date=Date.now();
+    const impl=exImplOf(ex), n=sets.filter(s=>!s.warm&&done[s.rid]).length;
+    rec.lifts=(rec.lifts||[]).filter(l=>l.name!==ex.name);
+    rec.lifts.push({key:"m_"+ex.name,name:ex.name,impl,implName:IMPL[impl],weight:flexWeight(ex),setsDone:n,setsTotal:ex.sets,success:true,bar:impl!=="bw"});
+  }
+  done={}; setReps={}; microEx=null; save(); go("today"); window.scrollTo(0,0);
 }
 function commitFlex(){
   const style=FLEX_STRENGTH[flexStyle]||FLEX_STRENGTH.express;
+  if(style.micro) return commitMicro();
   const sets=buildFlexSets(style);
-  if(style.micro){
-    if(sets.some(s=>done[s.rid])){
-      let rec=flexTodayRec("micro");
-      if(!rec){rec={date:Date.now(),program:"flex",style:"micro",styleName:style.name,units:S.units,rounds:0,goal:style.rounds,lifts:[]};S.history.push(rec);}
-      rec.rounds=(rec.rounds||0)+1; rec.date=Date.now(); rec.lifts=[];
-      style.groups.forEach((group,gi)=>group.forEach((ex,xi)=>{ if(sets.some(s=>s.gi===gi&&s.xi===xi&&done[s.rid])){
-        const impl=exImplOf(ex); rec.lifts.push({key:`m${gi}_${xi}`,name:ex.name,impl,implName:IMPL[impl],weight:flexWeight(ex),success:true,bar:impl!=="bw",opt:!!ex.opt}); }}));
-    }
-    done={}; setReps={}; save(); go("today"); window.scrollTo(0,0); return;
-  }
   if(workoutEdit){const ix=S.history.indexOf(workoutEdit);if(ix>=0)S.history.splice(ix,1);workoutEdit=null;}
   const rec={date:Date.now(),program:"flex",style:flexStyle,styleName:style.name,units:S.units,lifts:[]};
   style.groups.forEach((group,gi)=>group.forEach((ex,xi)=>{
-    const n=sets.filter(s=>s.gi===gi&&s.xi===xi&&done[s.rid]).length; if(n<=0)return;
+    const n=sets.filter(s=>!s.warm&&s.gi===gi&&s.xi===xi&&done[s.rid]).length; if(n<=0)return;
     const impl=exImplOf(ex);
     rec.lifts.push({key:`f${gi}_${xi}`,name:ex.name,impl,implName:IMPL[impl],gi,xi,weight:flexWeight(ex),setsDone:n,setsTotal:ex.sets,success:true,bar:impl!=="bw",opt:!!ex.opt,reps:ex.reps,side:!!ex.side}); }));
   if(rec.lifts.length) S.history.push(rec);
@@ -1612,7 +1663,8 @@ function renderHistory(){
       let badge,meta;
       if(r.program==="ul"){ badge=r.dayName||"Workout"; meta=(r.units||S.units); }
       else if(r.program==="flex"){ badge={micro:"⏱️",express:"⚡",bodyweight:"🤸"}[r.style]||"🏋️";
-        meta=(r.style==="micro"?`${r.rounds||1} round${(r.rounds||1)===1?'':'s'}`:(r.styleName||"Flexible"))+` · ${r.units||S.units}`; }
+        const mc=r.style==="micro"?(microCompleted(r).length||r.rounds||0):0;
+        meta=(r.style==="micro"?`${mc} of ${FLEX_STRENGTH.micro.exercises.length} micro`:(r.styleName||"Flexible"))+` · ${r.units||S.units}`; }
       else { badge=r.type||"•"; meta=`P${r.phase||1}${r.light?' · light':''} · ${r.units||S.units}`; }
       s.innerHTML=`<div class="badge">${badge}</div><div class="sd"><div class="dt">${new Date(r.date).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"})} · ${meta}</div><div class="lf num">${lf}</div></div>`;
       list.appendChild(s);});
